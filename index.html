@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Night Wire</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#07111d;color:#f3f6fa;font-family:system-ui,sans-serif;display:flex;justify-content:center}
+main{width:100%;max-width:640px;padding:20px}
+h1{font-size:16px;font-weight:500;margin:0 0 12px;color:#b5d4f4}
+canvas{display:block;margin:0 auto}
+.row{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:#a9b8c9;margin-top:18px}
+#hl{font-family:Georgia,serif;font-size:clamp(24px,6vw,34px);line-height:1.3;min-height:4em;margin:8px 0}
+#hl span{color:#74869a;transition:color .3s}
+#hl span.on{color:#fff}
+.src{font-size:14px;color:#a9b8c9}
+a{color:#fac775}
+.bar{display:flex;gap:10px;align-items:center;margin-top:18px;font-size:14px}
+button{min-height:44px;padding:0 18px;border-radius:8px;border:1px solid #42566d;background:transparent;color:#fff;font:inherit;cursor:pointer}
+#play{background:#ef9f27;border-color:#ef9f27;color:#412402;font-weight:500}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:3px}
+input{flex:1;min-width:0;accent-color:#ef9f27}
+#err{color:#f7c1c1;font-size:14px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Night Wire: the day's headlines, played as music</h1>
+  <canvas id="globe" role="img"></canvas>
+  <div class="row"><span id="place"></span><span id="count"></span></div>
+  <p id="hl"></p>
+  <div class="src">Source: <a id="src" target="_blank" rel="noopener"></a>. Paraphrased headline, snapshot from Dec 24, 2026.</div>
+  <div class="bar">
+    <button id="play">Play</button>
+    <button id="next">Next</button>
+    <label for="vol">Volume</label>
+    <input id="vol" type="range" min="0" max="100" value="65">
+  </div>
+  <div id="err" aria-live="polite"></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/topojson/3.0.2/topojson.min.js"></script>
+<script>
+(function () {
+  // Edit stories here: [place, latitude, longitude, headline, source, link]
+  const YAHOO_AM = "https://sg.news.yahoo.com/latest-news-bulletin-december-24th-060032769.html";
+  const YAHOO_PM = "https://sg.news.yahoo.com/latest-news-bulletin-december-24th-170026988.html";
+  const YAHOO_US = "https://www.yahoo.com/news/world/articles/latest-news-bulletin-december-24th-170026575.html";
+  const RIO = "https://www.riotimesonline.com/latin-american-pulse-for-thursday-december-24-2026/";
+  const STORIES = [
+    ["Kyiv, Ukraine", 50.45, 30.52, "No major strikes reported as holiday truce opens, despite accusations", "Reuters via Yahoo", YAHOO_PM],
+    ["Vatican City", 41.9, 12.45, "At Christmas Eve Mass, Pope Leo sets a newborn against an age of war", "AP via Durango Herald", "https://www.durangoherald.com/articles/associated-press/thousands-gather-for-christmas-in-bethlehem-with-cautious-hope"],
+    ["Bethlehem, West Bank", 31.7, 35.2, "Checkpoints and hardship keep many away from Manger Square", "Al Jazeera", "https://www.aljazeera.com/news/2026/12/24/hundreds-of-palestinians-gather-in-bethlehem-for-christmas-eve-celebrations"],
+    ["Limpopo, South Africa", -23.9, 29.45, "Lightning kills six at a village football game", "allAfrica", "https://allafrica.com/stories/202612240134.html"],
+    ["Myanmar (approximate pin)", 19.76, 96.08, "Myanmar's president declares a Christmas pause in army attacks", "The Star", "https://www.thestar.com.my/aseanplus/aseanplus-news/2026/12/24/asean-news-headlines-as-at-10pm-on-thursday-dec-24"],
+    ["Kuala Lumpur, Malaysia", 3.14, 101.69, "Malaysia's king tells ministers who quit to stay in office", "Reuters via Yahoo", YAHOO_AM],
+    ["Shanxi, China (approximate pin)", 37.87, 112.55, "Five people missing after a chemical plant explodes", "Yahoo News bulletin", YAHOO_AM],
+    ["Tokyo, Japan", 35.68, 139.69, "Short of sailors, Japan defends a smaller navy and more drones", "Reuters via Yahoo", YAHOO_AM],
+    ["Santiago, Chile", -33.45, -70.67, "Los Bronces copper mine told to close after a spill", "The Rio Times", RIO],
+    ["Rio de Janeiro, Brazil", -22.9, -43.2, "Rio issues its first top-level heat alert", "The Rio Times", RIO],
+    ["United Nations, New York", 40.75, -73.97, "Catherine Pollard named first woman to lead the United Nations", "Anadolu Agency", "https://aa.com.tr/en/world/morning-briefing-dec-24-2026/4169327"],
+    ["Boston, United States", 42.36, -71.06, "Judge temporarily blocks plan to hide where detained migrants are held", "Reuters via Yahoo", YAHOO_US]
+  ];
+
+  const $ = id => document.getElementById(id);
+  const cv = $("globe"), g = cv.getContext("2d");
+  if (!window.d3 || !window.topojson) {
+    $("err").textContent = "The globe did not load. Check your connection and reload.";
+    return;
+  }
+
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const TURN = 2.4, STEP = 0.42, REST = 3.5; // seconds
+  const proj = d3.geoOrthographic().clipAngle(90);
+  const path = d3.geoPath(proj, g), grid = d3.geoGraticule10();
+  const aim = s => [-s[2], -s[1] * 0.6];
+
+  let W = 340, land = null, idx = 0, t = 0, said = 0, playing = false, last = 0;
+  let rings = [], words = [], rot = aim(STORIES[0]), from = rot.slice();
+  let ctx, master, echo;
+
+  function size() {
+    W = Math.max(220, Math.min(cv.parentElement.clientWidth - 40, innerHeight * 0.55, 560));
+    const d = devicePixelRatio || 1;
+    cv.width = W * d; cv.height = W * d;
+    cv.style.width = cv.style.height = W + "px";
+    g.setTransform(d, 0, 0, d, 0, 0);
+    proj.scale(W / 2 - 6).translate([W / 2, W / 2]);
+    draw();
+  }
+
+  function draw() {
+    proj.rotate(rot);
+    g.clearRect(0, 0, W, W);
+    g.beginPath(); path({ type: "Sphere" }); g.fillStyle = "#042C53"; g.fill();
+    g.beginPath(); path(grid); g.strokeStyle = "#0C447C"; g.lineWidth = 0.5; g.stroke();
+    if (land) { g.beginPath(); path(land); g.fillStyle = "#185FA5"; g.fill(); }
+    const center = [-rot[0], -rot[1]];
+    STORIES.forEach((s, i) => {
+      const p = [s[2], s[1]];
+      if (d3.geoDistance(center, p) > 1.5) return;
+      const q = proj(p), on = i === idx;
+      if (on) rings.forEach(r => {
+        g.globalAlpha = Math.max(0, 1 - r.age / 2.6);
+        g.beginPath(); g.arc(q[0], q[1], 6 + r.age * r.speed, 0, Math.PI * 2);
+        g.strokeStyle = "#FAC775"; g.lineWidth = 1.5; g.stroke();
+      });
+      g.globalAlpha = 1;
+      g.beginPath(); g.arc(q[0], q[1], on ? 6 : 3, 0, Math.PI * 2);
+      g.fillStyle = on ? "#EF9F27" : "#B5D4F4"; g.fill();
+    });
+  }
+
+  function show() {
+    const s = STORIES[idx];
+    $("place").textContent = s[0];
+    $("count").textContent = (idx + 1) + " of " + STORIES.length;
+    $("src").textContent = s[4]; $("src").href = s[5];
+    $("hl").textContent = "";
+    words = s[3].split(" ").map((w, i) => {
+      if (i) $("hl").append(" ");
+      const e = document.createElement("span");
+      e.textContent = w; $("hl").append(e);
+      return e;
+    });
+    cv.setAttribute("aria-label", "Globe centered on " + s[0]);
+  }
+
+  function nextStory() {
+    idx = (idx + 1) % STORIES.length;
+    from = rot.slice(); t = 0; said = 0; rings = [];
+    show();
+    if (!playing || reduce) rot = aim(STORIES[idx]);
+    draw();
+  }
+
+  function startAudio() {
+    const A = window.AudioContext || window.webkitAudioContext;
+    if (!A) { $("err").textContent = "This browser cannot play the sound."; return; }
+    ctx = new A();
+    master = ctx.createGain(); master.gain.value = $("vol").value / 100;
+    const comp = ctx.createDynamicsCompressor();
+    master.connect(comp); comp.connect(ctx.destination);
+
+    // Echo
+    echo = ctx.createDelay(1); echo.delayTime.value = 0.46;
+    const fb = ctx.createGain(), wet = ctx.createGain();
+    fb.gain.value = 0.45; wet.gain.value = 0.5;
+    echo.connect(fb); fb.connect(echo); echo.connect(wet); wet.connect(master);
+
+    // Background drone
+    const lp = ctx.createBiquadFilter(), bed = ctx.createGain();
+    const lfo = ctx.createOscillator(), depth = ctx.createGain();
+    lp.type = "lowpass"; lp.frequency.value = 650;
+    bed.gain.setValueAtTime(0, ctx.currentTime);
+    bed.gain.linearRampToValueAtTime(0.09, ctx.currentTime + 3);
+    lfo.frequency.value = 0.07; depth.gain.value = 280;
+    lfo.connect(depth); depth.connect(lp.frequency); lfo.start();
+    [110, 164.81, 220, 221.2, 329.63].forEach(f => {
+      const o = ctx.createOscillator();
+      o.type = "triangle"; o.frequency.value = f; o.connect(lp); o.start();
+    });
+    lp.connect(bed); bed.connect(master);
+  }
+
+  // Latitude sets pitch, longitude sets pan, word length shapes the note
+  function note(s, word) {
+    if (!ctx) return;
+    const len = word.replace(/[^a-z0-9]/gi, "").length;
+    const k = Math.max(0, Math.min(14, Math.round((s[1] + 60) / 12) + len % 5 - 2));
+    const f = 220 * Math.pow(2, (12 * Math.floor(k / 5) + [0, 3, 5, 7, 10][k % 5]) / 12);
+    const now = ctx.currentTime, dur = 0.9 + len * 0.16, env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(0.26, now + 0.02);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    [[1, 1], [2, 0.22], [3, 0.07]].forEach(([mult, level]) => {
+      const o = ctx.createOscillator(), h = ctx.createGain();
+      o.frequency.value = f * mult; h.gain.value = level;
+      o.connect(h); h.connect(env); o.start(now); o.stop(now + dur + 0.05);
+    });
+    let out = env;
+    if (ctx.createStereoPanner) {
+      out = ctx.createStereoPanner(); out.pan.value = s[2] / 180; env.connect(out);
+    }
+    out.connect(master); out.connect(echo);
+  }
+
+  function frame(now) {
+    if (!playing) return;
+    const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
+    last = now; t += dt;
+    const s = STORIES[idx], to = aim(s);
+    if (reduce) rot = to;
+    else if (t < TURN) {
+      const e = d3.easeCubicInOut(t / TURN);
+      const dx = ((to[0] - from[0] + 540) % 360 + 360) % 360 - 180;
+      rot = [from[0] + dx * e, from[1] + (to[1] - from[1]) * e];
+    } else rot = [to[0] - (t - TURN) * 0.8, to[1]];
+
+    const due = t < TURN ? 0 : Math.min(words.length, Math.floor((t - TURN) / STEP) + 1);
+    while (said < due) {
+      const w = words[said++];
+      w.className = "on"; note(s, w.textContent);
+      if (!reduce) rings.push({ age: 0, speed: 10 + w.textContent.length * 3 });
+    }
+    rings.forEach(r => r.age += dt);
+    rings = rings.filter(r => r.age < 2.6);
+    draw();
+    if (t > TURN + words.length * STEP + REST) nextStory();
+    requestAnimationFrame(frame);
+  }
+
+  $("play").onclick = () => {
+    playing = !playing;
+    $("play").textContent = playing ? "Pause" : "Play";
+    if (playing) {
+      if (!ctx) startAudio();
+      if (ctx) ctx.resume();
+      last = performance.now();
+      requestAnimationFrame(frame);
+    } else if (ctx) ctx.suspend();
+  };
+  $("next").onclick = nextStory;
+  $("vol").oninput = e => {
+    if (master) master.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.05);
+  };
+  addEventListener("resize", size);
+
+  show(); size();
+  fetch("https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json")
+    .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+    .then(w => { land = topojson.feature(w, w.objects.land); draw(); })
+    .catch(() => { $("err").textContent = "Coastlines did not load. Stories and sound still work."; });
+})();
+</script>
+</body>
+</html>
